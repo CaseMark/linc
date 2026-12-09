@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.80.3] - 2026-12-09
+
+### Fixed
+
+- Model fallback now requires 3 consecutive transient failures on the primary model (initial attempt plus 2 retries, overridable via `LINC_MODEL_FALLBACK_FAILURE_THRESHOLD`) before switching models, with overload retry backoff capped at 20s (`10s / 20s / 20s` ±20% jitter). Once fallback engages, Linc tries the new model immediately without sleeping or consuming the primary model's retry budget, and hops down the remaining fallback chain on the first transient failure so a turn can immediately escape a shared-upstream outage (CD-2224).
+
 ## [0.80.2] - 2026-11-17
 
 ### Fixed
