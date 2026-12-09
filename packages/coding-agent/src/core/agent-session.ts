@@ -256,7 +256,8 @@ const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "hi
 /** Provider-overload error class: saturated upstreams need long, jittered backoff (CD-1291). */
 const OVERLOAD_ERROR_RE = /overloaded|rate.?limit|too many requests|429|502|503|529/i;
 const OVERLOAD_BACKOFF_MULTIPLIER = 5;
-const MAX_RETRY_DELAY_MS = 60_000;
+/** Caps overload backoff at 20s so retries follow a 10s / 20s / 20s schedule (CD-2224). */
+const MAX_RETRY_DELAY_MS = 20_000;
 
 // ============================================================================
 // AgentSession Class
