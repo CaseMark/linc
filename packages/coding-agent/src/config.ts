@@ -459,6 +459,7 @@ export function getBundledLincExtensionPaths(): BundledLincExtensionPath[] {
 			{ path: join(packageDir, "src", "linc", "extensions", "vault.ts"), label: "vault" },
 			{ path: join(packageDir, "src", "linc", "extensions", "matter.ts"), label: "matter" },
 			{ path: join(packageDir, "src", "linc", "extensions", "model-fallback.ts"), label: "model-fallback" },
+			{ path: join(packageDir, "src", "linc", "extensions", "confer.ts"), label: "confer" },
 			...(isCaseDevSkillsEnabled()
 				? [{ path: join(packageDir, "src", "linc", "extensions", "skills-mcp.ts"), label: "skills-mcp" }]
 				: []),
@@ -468,6 +469,7 @@ export function getBundledLincExtensionPaths(): BundledLincExtensionPath[] {
 		{ path: join(packageDir, "dist", "linc", "extensions", "vault.js"), label: "vault" },
 		{ path: join(packageDir, "dist", "linc", "extensions", "matter.js"), label: "matter" },
 		{ path: join(packageDir, "dist", "linc", "extensions", "model-fallback.js"), label: "model-fallback" },
+		{ path: join(packageDir, "dist", "linc", "extensions", "confer.js"), label: "confer" },
 		...(isCaseDevSkillsEnabled()
 			? [{ path: join(packageDir, "dist", "linc", "extensions", "skills-mcp.js"), label: "skills-mcp" }]
 			: []),
