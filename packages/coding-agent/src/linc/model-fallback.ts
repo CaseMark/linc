@@ -5,6 +5,12 @@ import { CASEDEV_PROVIDER_ID, CASEMARK_CORE_PROVIDER_ID } from "./casedev-auth.t
 
 export const LINC_MODEL_FALLBACK_ENTRY_TYPE = "linc.model-fallback";
 export const DEFAULT_FALLBACK_TTL_MS = 10 * 60 * 1000;
+/**
+ * Consecutive transient failures required on the current model before switching
+ * to the next entry in the fallback chain. With the default of 3, the primary
+ * model gets an initial attempt plus 2 retries before fallback engages.
+ */
+export const DEFAULT_FALLBACK_FAILURE_THRESHOLD = 3;
 /** Synthetic status for upstream stream/network failures that carry no HTTP status. */
 export const STREAM_FAILURE_STATUS = 599;
 /**
@@ -53,6 +59,13 @@ export function getFallbackTtlMs(env: NodeJS.ProcessEnv = process.env): number {
 	if (!raw) return DEFAULT_FALLBACK_TTL_MS;
 	const parsed = Number(raw);
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_FALLBACK_TTL_MS;
+}
+
+export function getFallbackFailureThreshold(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env.LINC_MODEL_FALLBACK_FAILURE_THRESHOLD?.trim();
+	if (!raw) return DEFAULT_FALLBACK_FAILURE_THRESHOLD;
+	const parsed = Number(raw);
+	return Number.isInteger(parsed) && parsed >= 1 ? parsed : DEFAULT_FALLBACK_FAILURE_THRESHOLD;
 }
 
 /**

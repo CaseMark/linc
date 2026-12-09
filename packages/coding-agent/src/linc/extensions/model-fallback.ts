@@ -3,6 +3,7 @@ import type { ExtensionContext, ExtensionFactory } from "../../core/extensions/t
 import {
 	getActiveModelFallback,
 	getFallbackChain,
+	getFallbackFailureThreshold,
 	getFallbackTtlMs,
 	getNextFallbackModelId,
 	isFallbackStatus,
@@ -12,6 +13,9 @@ import {
 
 const modelFallbackExtension: ExtensionFactory = (pi) => {
 	let applying = false;
+	const consecutiveFailures = new Map<string, number>();
+
+	const modelKey = (provider: string, modelId: string): string => `${provider}:${modelId.toLowerCase()}`;
 
 	const applyModel = async (model: Model<string>): Promise<boolean> => {
 		applying = true;
@@ -58,8 +62,19 @@ const modelFallbackExtension: ExtensionFactory = (pi) => {
 		const fallback = resolveFallbackModel(ctx.modelRegistry, current.provider, nextModelId);
 		if (!fallback || (fallback.provider === current.provider && fallback.id === current.id)) return;
 
+		// Require consecutive transient failures before switching so isolated
+		// single-request blips retry on the primary model instead of locking
+		// the session onto a fallback for the full TTL window.
+		const key = modelKey(current.provider, current.id);
+		const failures = (consecutiveFailures.get(key) ?? 0) + 1;
+		if (failures < getFallbackFailureThreshold()) {
+			consecutiveFailures.set(key, failures);
+			return;
+		}
+
 		const switched = await applyModel(fallback);
 		if (!switched) return;
+		consecutiveFailures.delete(key);
 
 		// Keep the user's original model across chain hops so the restore always
 		// returns to what they picked, not to an intermediate fallback.
@@ -83,16 +98,30 @@ const modelFallbackExtension: ExtensionFactory = (pi) => {
 		);
 	});
 
+	// Reset consecutive failure count only once an assistant turn actually
+	// succeeds. Resetting on HTTP 200 in after_provider_response would clear
+	// the counter before mid-stream 599 failures are emitted.
+	pi.on("message_end", async (event, ctx) => {
+		if (event.message.role !== "assistant" || event.message.stopReason === "error") return;
+		if (ctx.model) {
+			consecutiveFailures.delete(modelKey(ctx.model.provider, ctx.model.id));
+		} else {
+			consecutiveFailures.clear();
+		}
+	});
+
 	pi.on("before_agent_start", async (_event, ctx) => {
 		await restoreIfDue(ctx);
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		consecutiveFailures.clear();
 		await restoreIfDue(ctx);
 	});
 
 	pi.on("model_select", async (event, ctx) => {
 		if (applying) return;
+		consecutiveFailures.clear();
 		const state = getActiveModelFallback(ctx.sessionManager);
 		if (!state || state.restored || state.cancelled) return;
 		if (event.model.provider === state.fallbackProvider && event.model.id === state.fallbackModelId) return;
