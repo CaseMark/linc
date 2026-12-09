@@ -348,4 +348,138 @@ describe("AgentSession retry", () => {
 		await session.prompt("Follow-up");
 		expect(callCount).toBe(4);
 	});
+
+	it("continues immediately across fallback model switches without sleeping or exhausting primary retries (CD-2224)", async () => {
+		const primaryModel = getModel("anthropic", "claude-sonnet-4-5")!;
+		const fallback1 = getModel("anthropic", "claude-haiku-4-5")!;
+		const fallback2 = getModel("openai", "gpt-5.4")!;
+		const calledModels: string[] = [];
+
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model: primaryModel, systemPrompt: "Test", tools: [] },
+			streamFn: (model) => {
+				calledModels.push(model.id);
+				const callIndex = calledModels.length;
+				const stream = new MockAssistantStream();
+				queueMicrotask(() => {
+					if (callIndex <= 3) {
+						// Primary fails 3 times; on the 3rd failure, model-fallback switches to fallback1.
+						if (callIndex === 3) {
+							agent.state.model = fallback1;
+						}
+						const msg = createAssistantMessage("", {
+							provider: model.provider,
+							model: model.id,
+							stopReason: "error",
+							errorMessage: "503 Service Unavailable",
+						});
+						stream.push({ type: "start", partial: msg });
+						stream.push({ type: "error", reason: "error", error: msg });
+					} else if (callIndex === 4) {
+						// Fallback1 fails once and immediately hops to fallback2.
+						agent.state.model = fallback2;
+						const msg = createAssistantMessage("", {
+							provider: model.provider,
+							model: model.id,
+							stopReason: "error",
+							errorMessage: "503 Service Unavailable",
+						});
+						stream.push({ type: "start", partial: msg });
+						stream.push({ type: "error", reason: "error", error: msg });
+					} else {
+						const msg = createAssistantMessage("Recovered on fallback2", {
+							provider: model.provider,
+							model: model.id,
+						});
+						stream.push({ type: "start", partial: msg });
+						stream.push({ type: "done", reason: "stop", message: msg });
+					}
+				});
+				return stream;
+			},
+		});
+
+		const sessionManager = SessionManager.inMemory();
+		const settingsManager = SettingsManager.create(tempDir, tempDir);
+		const authStorage = AuthStorage.create(join(tempDir, "auth.json"));
+		const modelRegistry = ModelRegistry.create(authStorage, tempDir);
+		authStorage.setRuntimeApiKey("anthropic", "test-key");
+		authStorage.setRuntimeApiKey("openai", "test-key");
+		// Even with maxRetries = 2 (primary's 2 retries), fallback hops still proceed immediately.
+		settingsManager.applyOverrides({ retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } });
+
+		session = new AgentSession({
+			agent,
+			sessionManager,
+			settingsManager,
+			cwd: tempDir,
+			modelRegistry,
+			resourceLoader: createTestResourceLoader(),
+		});
+
+		const retryEvents: string[] = [];
+		const agentEndWillRetry: boolean[] = [];
+		session.subscribe((event) => {
+			if (event.type === "auto_retry_start") retryEvents.push(`start:${event.attempt}`);
+			if (event.type === "auto_retry_end") retryEvents.push(`end:success=${event.success}:attempt=${event.attempt}`);
+			if (event.type === "agent_end") agentEndWillRetry.push(Boolean(event.willRetry));
+		});
+
+		await session.prompt("Test");
+
+		expect(calledModels).toEqual([primaryModel.id, primaryModel.id, primaryModel.id, fallback1.id, fallback2.id]);
+		// Only the 2 retries on primary emit auto_retry_start; both model switches
+		// run immediately without sleeping or consuming retry attempts.
+		expect(retryEvents).toEqual(["start:1", "start:2", "end:success=true:attempt=2"]);
+		expect(agentEndWillRetry).toEqual([true, true, true, true, false]);
+	});
+
+	it("bounds consecutive model-switch hops so oscillating switches cannot loop forever", async () => {
+		const modelA = getModel("anthropic", "claude-sonnet-4-5")!;
+		const modelB = getModel("anthropic", "claude-haiku-4-5")!;
+		let callCount = 0;
+
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model: modelA, systemPrompt: "Test", tools: [] },
+			streamFn: (model) => {
+				callCount++;
+				const stream = new MockAssistantStream();
+				queueMicrotask(() => {
+					agent.state.model = model.id === modelA.id ? modelB : modelA;
+					const msg = createAssistantMessage("", {
+						provider: model.provider,
+						model: model.id,
+						stopReason: "error",
+						errorMessage: "503 Service Unavailable",
+					});
+					stream.push({ type: "start", partial: msg });
+					stream.push({ type: "error", reason: "error", error: msg });
+				});
+				return stream;
+			},
+		});
+
+		const sessionManager = SessionManager.inMemory();
+		const settingsManager = SettingsManager.create(tempDir, tempDir);
+		const authStorage = AuthStorage.create(join(tempDir, "auth.json"));
+		const modelRegistry = ModelRegistry.create(authStorage, tempDir);
+		authStorage.setRuntimeApiKey("anthropic", "test-key");
+		settingsManager.applyOverrides({ retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } });
+
+		session = new AgentSession({
+			agent,
+			sessionManager,
+			settingsManager,
+			cwd: tempDir,
+			modelRegistry,
+			resourceLoader: createTestResourceLoader(),
+		});
+
+		await session.prompt("Test");
+
+		// Initial attempt + MAX_MODEL_SWITCH_RETRIES (5) hops = 6 total calls.
+		expect(callCount).toBe(6);
+	});
 });

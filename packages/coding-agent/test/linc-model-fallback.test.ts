@@ -233,13 +233,17 @@ describe("Linc model fallback extension", () => {
 		await emit({ type: "after_provider_response", status: 503, headers: {} });
 		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
 
-		// HTTP 200 headers followed by a synthetic mid-stream 599 failure still
-		// count consecutively so 3 broken streams advance to the next fallback.
-		for (let i = 0; i < DEFAULT_FALLBACK_FAILURE_THRESHOLD; i++) {
-			await emit({ type: "after_provider_response", status: 200, headers: {} });
-			await emit({ type: "after_provider_response", status: STREAM_FAILURE_STATUS, headers: {} });
+		// HTTP 200 headers followed by a synthetic mid-stream 599 failure on a
+		// fresh session still count consecutively on the primary model.
+		const streamSession = loadExtension();
+		for (let i = 0; i < DEFAULT_FALLBACK_FAILURE_THRESHOLD - 1; i++) {
+			await streamSession.emit({ type: "after_provider_response", status: 200, headers: {} });
+			await streamSession.emit({ type: "after_provider_response", status: STREAM_FAILURE_STATUS, headers: {} });
 		}
-		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO, SOL]);
+		expect(streamSession.selected).toEqual([]);
+		await streamSession.emit({ type: "after_provider_response", status: 200, headers: {} });
+		await streamSession.emit({ type: "after_provider_response", status: STREAM_FAILURE_STATUS, headers: {} });
+		expect(streamSession.selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
 	});
 
 	it("respects LINC_MODEL_FALLBACK_FAILURE_THRESHOLD when set", async () => {
@@ -252,11 +256,16 @@ describe("Linc model fallback extension", () => {
 		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
 	});
 
-	it("advances the chain to sol when the fallback model also fails, keeping the user's original", async () => {
+	it("advances the chain to sol on the first failure once fallback is already active, keeping the user's original", async () => {
 		const { emit, entries, selected } = loadExtension();
 
+		// Primary model requires 3 consecutive failures before initial fallback.
 		await emitFailures(emit, 502);
-		await emitFailures(emit, 502);
+		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
+
+		// Once fallback is active, a single failure on the fallback model hops
+		// immediately down the chain to sol.
+		await emit({ type: "after_provider_response", status: 502, headers: {} });
 
 		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO, SOL]);
 		const state = getActiveModelFallback({ getEntries: () => entries } as never);

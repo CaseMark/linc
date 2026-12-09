@@ -258,6 +258,8 @@ const OVERLOAD_ERROR_RE = /overloaded|rate.?limit|too many requests|429|502|503|
 const OVERLOAD_BACKOFF_MULTIPLIER = 5;
 /** Caps overload backoff at 20s so retries follow a 10s / 20s / 20s schedule (CD-2224). */
 const MAX_RETRY_DELAY_MS = 20_000;
+/** Bounds consecutive immediate model-switch hops within a single turn (CD-2224). */
+const MAX_MODEL_SWITCH_RETRIES = 5;
 
 // ============================================================================
 // AgentSession Class
@@ -303,6 +305,9 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	private _lastRetryAttempt = 0;
+	private _modelSwitchRetryCount = 0;
+	private _attemptStartModel: { provider: string; id: string } | undefined = undefined;
 
 	// Bash execution state
 	private _bashAbortController: AbortController | undefined = undefined;
@@ -668,6 +673,11 @@ export class AgentSession {
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (event.type === "turn_start") {
+			const currentModel = this.model;
+			this._attemptStartModel = currentModel ? { provider: currentModel.provider, id: currentModel.id } : undefined;
+		}
+
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
@@ -733,21 +743,39 @@ export class AgentSession {
 
 				// Reset retry counter immediately on successful assistant response
 				// This prevents accumulation across multiple LLM calls within a turn
-				if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
-					this._emit({
-						type: "auto_retry_end",
-						success: true,
-						attempt: this._retryAttempt,
-					});
+				if (assistantMsg.stopReason !== "error") {
+					if (this._retryAttempt > 0 || this._lastRetryAttempt > 0) {
+						this._emit({
+							type: "auto_retry_end",
+							success: true,
+							attempt: this._retryAttempt || this._lastRetryAttempt,
+						});
+					}
 					this._retryAttempt = 0;
+					this._lastRetryAttempt = 0;
+					this._modelSwitchRetryCount = 0;
 				}
 			}
 		}
 	};
 
+	private _didModelSwitchDuringAttempt(): boolean {
+		const current = this.model;
+		const started = this._attemptStartModel;
+		if (!current || !started) return false;
+		return current.provider !== started.provider || current.id !== started.id;
+	}
+
+	private _canRetryAfterModelSwitch(): boolean {
+		return this._didModelSwitchDuringAttempt() && this._modelSwitchRetryCount < MAX_MODEL_SWITCH_RETRIES;
+	}
+
 	private _willRetryAfterAgentEnd(event: Extract<AgentEvent, { type: "agent_end" }>): boolean {
 		const settings = this.settingsManager.getRetrySettings();
-		if (!settings.enabled || this._retryAttempt >= settings.maxRetries) {
+		if (!settings.enabled) {
+			return false;
+		}
+		if (!this._canRetryAfterModelSwitch() && this._retryAttempt >= settings.maxRetries) {
 			return false;
 		}
 
@@ -1139,6 +1167,8 @@ export class AgentSession {
 				await this.agent.continue();
 			}
 		} finally {
+			this._attemptStartModel = undefined;
+			this._modelSwitchRetryCount = 0;
 			this._flushPendingBashMessages();
 		}
 	}
@@ -1154,14 +1184,18 @@ export class AgentSession {
 			return true;
 		}
 
-		if (msg.stopReason === "error" && this._retryAttempt > 0) {
-			this._emit({
-				type: "auto_retry_end",
-				success: false,
-				attempt: this._retryAttempt,
-				finalError: msg.errorMessage,
-			});
+		if (msg.stopReason === "error") {
+			if (this._retryAttempt > 0 || this._lastRetryAttempt > 0) {
+				this._emit({
+					type: "auto_retry_end",
+					success: false,
+					attempt: this._retryAttempt || this._lastRetryAttempt,
+					finalError: msg.errorMessage,
+				});
+			}
 			this._retryAttempt = 0;
+			this._lastRetryAttempt = 0;
+			this._modelSwitchRetryCount = 0;
 		}
 
 		if (await this._checkCompaction(msg)) {
@@ -2712,6 +2746,24 @@ export class AgentSession {
 			return false;
 		}
 
+		// When an extension (e.g. model-fallback) switched models during the
+		// failed attempt, try the new model immediately without sleeping or
+		// consuming the previous model's retry budget (CD-2224).
+		if (this._didModelSwitchDuringAttempt()) {
+			if (this._modelSwitchRetryCount >= MAX_MODEL_SWITCH_RETRIES) {
+				return false;
+			}
+			this._modelSwitchRetryCount++;
+			this._retryAttempt = 0;
+
+			// Remove error message from agent state (keep in session for history)
+			const messages = this.agent.state.messages;
+			if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
+				this.agent.state.messages = messages.slice(0, -1);
+			}
+			return true;
+		}
+
 		this._retryAttempt++;
 
 		if (this._retryAttempt > settings.maxRetries) {
@@ -2719,6 +2771,7 @@ export class AgentSession {
 			this._retryAttempt--;
 			return false;
 		}
+		this._lastRetryAttempt = this._retryAttempt;
 
 		// Provider overload (429/502/503/overloaded) signals a saturated
 		// upstream: retrying on the default 2s/4s/8s schedule lands inside the
@@ -2754,6 +2807,8 @@ export class AgentSession {
 			// Aborted during sleep - emit end event so UI can clean up
 			const attempt = this._retryAttempt;
 			this._retryAttempt = 0;
+			this._lastRetryAttempt = 0;
+			this._modelSwitchRetryCount = 0;
 			this._emit({
 				type: "auto_retry_end",
 				success: false,
