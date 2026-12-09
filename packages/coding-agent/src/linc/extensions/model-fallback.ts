@@ -62,12 +62,15 @@ const modelFallbackExtension: ExtensionFactory = (pi) => {
 		const fallback = resolveFallbackModel(ctx.modelRegistry, current.provider, nextModelId);
 		if (!fallback || (fallback.provider === current.provider && fallback.id === current.id)) return;
 
-		// Require consecutive transient failures before switching so isolated
-		// single-request blips retry on the primary model instead of locking
-		// the session onto a fallback for the full TTL window.
+		// Require consecutive transient failures on the user's primary model so
+		// isolated single-request blips retry in place instead of locking the
+		// session onto a fallback for the full TTL window. Once fallback is
+		// already active, hop down the remaining chain on the first transient
+		// failure so a turn can escape a shared-upstream outage immediately.
+		const threshold = activeInWindow ? 1 : getFallbackFailureThreshold();
 		const key = modelKey(current.provider, current.id);
 		const failures = (consecutiveFailures.get(key) ?? 0) + 1;
-		if (failures < getFallbackFailureThreshold()) {
+		if (failures < threshold) {
 			consecutiveFailures.set(key, failures);
 			return;
 		}
