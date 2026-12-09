@@ -4,9 +4,11 @@ import type { ExtensionAPI, ExtensionContext, ExtensionEvent, ExtensionHandler }
 import modelFallbackExtension from "../src/linc/extensions/model-fallback.ts";
 import {
 	DEFAULT_FALLBACK_CHAIN,
+	DEFAULT_FALLBACK_FAILURE_THRESHOLD,
 	DEFAULT_FALLBACK_TTL_MS,
 	getActiveModelFallback,
 	getFallbackChain,
+	getFallbackFailureThreshold,
 	getFallbackTtlMs,
 	getNextFallbackModelId,
 	isFallbackStatus,
@@ -64,10 +66,22 @@ describe("Linc model fallback helpers", () => {
 		expect(isFallbackStatus(401)).toBe(false);
 	});
 
-	it("reads ttl and chain from env with defaults", () => {
+	it("reads ttl, failure threshold, and chain from env with defaults", () => {
 		expect(getFallbackTtlMs({})).toBe(DEFAULT_FALLBACK_TTL_MS);
 		expect(getFallbackTtlMs({ LINC_MODEL_FALLBACK_TTL_MS: "120000" })).toBe(120000);
 		expect(getFallbackTtlMs({ LINC_MODEL_FALLBACK_TTL_MS: "nope" })).toBe(DEFAULT_FALLBACK_TTL_MS);
+		expect(getFallbackFailureThreshold({})).toBe(DEFAULT_FALLBACK_FAILURE_THRESHOLD);
+		expect(getFallbackFailureThreshold({ LINC_MODEL_FALLBACK_FAILURE_THRESHOLD: "1" })).toBe(1);
+		expect(getFallbackFailureThreshold({ LINC_MODEL_FALLBACK_FAILURE_THRESHOLD: "5" })).toBe(5);
+		expect(getFallbackFailureThreshold({ LINC_MODEL_FALLBACK_FAILURE_THRESHOLD: "0" })).toBe(
+			DEFAULT_FALLBACK_FAILURE_THRESHOLD,
+		);
+		expect(getFallbackFailureThreshold({ LINC_MODEL_FALLBACK_FAILURE_THRESHOLD: "2.5" })).toBe(
+			DEFAULT_FALLBACK_FAILURE_THRESHOLD,
+		);
+		expect(getFallbackFailureThreshold({ LINC_MODEL_FALLBACK_FAILURE_THRESHOLD: "nope" })).toBe(
+			DEFAULT_FALLBACK_FAILURE_THRESHOLD,
+		);
 		expect(getFallbackChain({})).toEqual([...DEFAULT_FALLBACK_CHAIN]);
 		expect(getFallbackChain({ LINC_MODEL_FALLBACK_CHAIN: " a/b, c/d " })).toEqual(["a/b", "c/d"]);
 		expect(getFallbackChain({ LINC_MODEL_FALLBACK_MODEL: "casemark/core-lightning" })).toEqual([
@@ -95,6 +109,7 @@ describe("Linc model fallback extension", () => {
 	const originalTtl = process.env.LINC_MODEL_FALLBACK_TTL_MS;
 	const originalModel = process.env.LINC_MODEL_FALLBACK_MODEL;
 	const originalChain = process.env.LINC_MODEL_FALLBACK_CHAIN;
+	const originalThreshold = process.env.LINC_MODEL_FALLBACK_FAILURE_THRESHOLD;
 
 	afterEach(() => {
 		if (originalTtl === undefined) delete process.env.LINC_MODEL_FALLBACK_TTL_MS;
@@ -103,6 +118,8 @@ describe("Linc model fallback extension", () => {
 		else process.env.LINC_MODEL_FALLBACK_MODEL = originalModel;
 		if (originalChain === undefined) delete process.env.LINC_MODEL_FALLBACK_CHAIN;
 		else process.env.LINC_MODEL_FALLBACK_CHAIN = originalChain;
+		if (originalThreshold === undefined) delete process.env.LINC_MODEL_FALLBACK_FAILURE_THRESHOLD;
+		else process.env.LINC_MODEL_FALLBACK_FAILURE_THRESHOLD = originalThreshold;
 	});
 
 	function loadExtension(options?: {
@@ -164,8 +181,24 @@ describe("Linc model fallback extension", () => {
 		return { ctx, emit, entries, notifications, statuses, selected, potassium, lightningPro, sol };
 	}
 
-	it("switches potassium to lightning-pro after a 529 and records a 10m restore window", async () => {
+	async function emitFailures(
+		emit: (event: ExtensionEvent) => Promise<void>,
+		status: number,
+		count = DEFAULT_FALLBACK_FAILURE_THRESHOLD,
+	): Promise<void> {
+		for (let i = 0; i < count; i++) {
+			await emit({ type: "after_provider_response", status, headers: {} });
+		}
+	}
+
+	it("requires 2 retries (3 consecutive failures) before falling back and records a 10m restore window", async () => {
 		const { emit, entries, selected, statuses, notifications } = loadExtension();
+
+		await emit({ type: "after_provider_response", status: 503, headers: {} });
+		await emit({ type: "after_provider_response", status: 503, headers: {} });
+		expect(selected).toEqual([]);
+		expect(notifications).toEqual([]);
+		expect(statuses.get("linc.model-fallback")).toBeUndefined();
 
 		await emit({ type: "after_provider_response", status: 529, headers: {} });
 
@@ -180,11 +213,50 @@ describe("Linc model fallback extension", () => {
 		expect(state?.restored).toBeFalsy();
 	});
 
+	it("resets consecutive failures after a successful assistant turn, but not on error turns or HTTP 200 headers before mid-stream drops", async () => {
+		const { emit, selected } = loadExtension();
+
+		// Two failures followed by a successful turn reset the counter.
+		await emitFailures(emit, 503, 2);
+		await emit({
+			type: "message_end",
+			message: { role: "assistant", stopReason: "stop" } as never,
+		});
+		await emitFailures(emit, 503, 2);
+		expect(selected).toEqual([]);
+
+		// Error assistant turns do not reset the counter.
+		await emit({
+			type: "message_end",
+			message: { role: "assistant", stopReason: "error" } as never,
+		});
+		await emit({ type: "after_provider_response", status: 503, headers: {} });
+		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
+
+		// HTTP 200 headers followed by a synthetic mid-stream 599 failure still
+		// count consecutively so 3 broken streams advance to the next fallback.
+		for (let i = 0; i < DEFAULT_FALLBACK_FAILURE_THRESHOLD; i++) {
+			await emit({ type: "after_provider_response", status: 200, headers: {} });
+			await emit({ type: "after_provider_response", status: STREAM_FAILURE_STATUS, headers: {} });
+		}
+		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO, SOL]);
+	});
+
+	it("respects LINC_MODEL_FALLBACK_FAILURE_THRESHOLD when set", async () => {
+		process.env.LINC_MODEL_FALLBACK_FAILURE_THRESHOLD = "2";
+		const { emit, selected } = loadExtension();
+
+		await emit({ type: "after_provider_response", status: 503, headers: {} });
+		expect(selected).toEqual([]);
+		await emit({ type: "after_provider_response", status: 503, headers: {} });
+		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
+	});
+
 	it("advances the chain to sol when the fallback model also fails, keeping the user's original", async () => {
 		const { emit, entries, selected } = loadExtension();
 
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
+		await emitFailures(emit, 502);
+		await emitFailures(emit, 502);
 
 		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO, SOL]);
 		const state = getActiveModelFallback({ getEntries: () => entries } as never);
@@ -194,24 +266,24 @@ describe("Linc model fallback extension", () => {
 
 	it("never switches away from the terminal model", async () => {
 		const { emit, selected } = loadExtension({ model: fauxModel(SOL) });
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
+		await emitFailures(emit, 502);
 		expect(selected).toEqual([]);
 	});
 
 	it("enters the chain at the top for core models outside it", async () => {
 		const { emit, selected } = loadExtension({ model: fauxModel("casemark/core-lightning") });
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
+		await emitFailures(emit, 502);
 		expect(selected.map((model) => model.id)).toEqual([POTASSIUM]);
 	});
 
 	it("deduplicates repeat failures from the same source while the fallback window is active", async () => {
 		const { ctx, emit, entries, selected, notifications, potassium } = loadExtension();
 
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
+		await emitFailures(emit, 502);
 		// A second in-flight request from the original model fails after the
 		// switch (stale model context): same target, no second entry/notification.
 		(ctx as { model: Model<string> }).model = potassium;
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
+		await emitFailures(emit, 502);
 
 		const stateEntries = entries.filter((entry) => entry.customType === LINC_MODEL_FALLBACK_ENTRY_TYPE);
 		expect(stateEntries).toHaveLength(1);
@@ -221,11 +293,11 @@ describe("Linc model fallback extension", () => {
 
 	it("does not switch on non-transient errors or unmanaged models", async () => {
 		const { emit, selected } = loadExtension({ model: fauxModel("openai/gpt-5.6-terra") });
-		await emit({ type: "after_provider_response", status: 529, headers: {} });
+		await emitFailures(emit, 529);
 		expect(selected).toEqual([]);
 
 		const again = loadExtension();
-		await again.emit({ type: "after_provider_response", status: 400, headers: {} });
+		await emitFailures(again.emit, 400);
 		expect(again.selected).toEqual([]);
 	});
 
@@ -274,7 +346,7 @@ describe("Linc model fallback extension", () => {
 			],
 		});
 
-		await emit({ type: "after_provider_response", status: 502, headers: {} });
+		await emitFailures(emit, 502);
 
 		expect(selected.map((model) => model.id)).toEqual([LIGHTNING_PRO]);
 		const state = getActiveModelFallback({ getEntries: () => entries } as never);
