@@ -422,7 +422,7 @@ export async function readCaseDevVaultObjectText(
 		pageMarkers,
 		note:
 			(pageMarkers > 0
-				? "Text contains --- Page N --- markers. Each marker starts page N, so a passage is on the page of the nearest marker above it; cite findings by that page number. "
+				? "Text contains --- Page N --- markers. Each marker starts page N, so a passage is on the page of the nearest marker above it. "
 				: "This document has no page markers, so it has no page numbers to cite. ") + usage,
 	};
 }
