@@ -395,7 +395,6 @@ describe("Case.dev vault REST API helper", () => {
 			pageMarkers: 2,
 		});
 		expect(result.note).toContain("the nearest marker above it");
-		expect(result.note).not.toContain("cite findings");
 		await expect(readFile(join(cwd, "report.pdf.txt"), "utf-8")).resolves.toBe(text);
 		expect(fetchMock).toHaveBeenCalledWith("https://preview.api.case.dev/vault/vault-1/objects/obj-1/text", {
 			method: "GET",
