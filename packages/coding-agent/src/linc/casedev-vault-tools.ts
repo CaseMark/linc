@@ -295,10 +295,13 @@ async function downloadVaultPath(ctx: ExtensionContext, vaultId: string, path: s
 const DOWNLOAD_CONTENT_NOTE =
 	"This is the original file (raw bytes). To read or analyze the document's content, use vault_read_text — it returns the extracted, page-numbered text.";
 
-const SEARCH_SNIPPET_MAX_CHARS = 500;
-const SEARCH_RESULT_MAX_CHARS = 20_000;
+// Case.dev returns the passage of each chunk that matches the query, up to
+// 2,000 characters. Cutting it further can remove the match itself. The result
+// cap leaves room for ten full passages plus their metadata.
+const SEARCH_SNIPPET_MAX_CHARS = 2_000;
+const SEARCH_RESULT_MAX_CHARS = 28_000;
 const SEARCH_RESULT_NOTE =
-	"Result snippets are truncated for context economy. For full passages, use vault_read_text to write the document text into the workspace, then grep -n around the match.";
+	"Each result shows the passage that best matches the query, not the whole document. If text_truncated is true, or before concluding that something is not in a document, use vault_read_text on it.";
 
 function trimSearchText(value: unknown): unknown {
 	if (typeof value === "string") {

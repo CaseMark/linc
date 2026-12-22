@@ -5,6 +5,7 @@
 ### Changed
 
 - `vault_read_text` returns documents of up to 8,000 characters in the result as well as writing them to the workspace, so reading a short document takes one step instead of three or four.
+- `vault_search` shows up to 2,000 characters of each result instead of 500, so the passage Case.dev matched is no longer cut off. Total result size is capped at 28,000 characters, up from 20,000.
 
 ## [0.80.3] - 2026-12-09
 

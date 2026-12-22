@@ -453,11 +453,11 @@ describe("Case.dev vault tools", () => {
 		);
 		const first = result.content[0];
 		const output = first?.type === "text" ? first.text : "";
-		expect(output.length).toBeLessThanOrEqual(22_000);
+		expect(output.length).toBeLessThanOrEqual(30_000);
 		const parsed = JSON.parse(output);
 		expect(parsed.note).toContain("vault_read_text");
 		for (const chunk of parsed.chunks) {
-			expect(chunk.text.length).toBeLessThanOrEqual(501);
+			expect(chunk.text).toBe("x".repeat(2_000));
 		}
 		expect(parsed.omittedResults ?? "").toContain("omitted");
 	});
