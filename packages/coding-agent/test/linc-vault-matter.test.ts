@@ -439,7 +439,7 @@ describe("Case.dev vault tools", () => {
 		mocks.searchCaseDevVault.mockResolvedValue({
 			chunks: Array.from({ length: 50 }, (_, i) => ({
 				objectId: `obj-${i}`,
-				text: "x".repeat(2_000),
+				text: "x".repeat(1_000),
 				metadata: { page: i + 1 },
 			})),
 		});
@@ -453,11 +453,11 @@ describe("Case.dev vault tools", () => {
 		);
 		const first = result.content[0];
 		const output = first?.type === "text" ? first.text : "";
-		expect(output.length).toBeLessThanOrEqual(30_000);
+		expect(output.length).toBeLessThanOrEqual(22_000);
 		const parsed = JSON.parse(output);
 		expect(parsed.note).toContain("vault_read_text");
 		for (const chunk of parsed.chunks) {
-			expect(chunk.text).toBe("x".repeat(2_000));
+			expect(chunk.text).toBe("x".repeat(1_000));
 		}
 		expect(parsed.omittedResults ?? "").toContain("omitted");
 	});

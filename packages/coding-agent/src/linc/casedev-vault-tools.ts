@@ -296,10 +296,10 @@ const DOWNLOAD_CONTENT_NOTE =
 	"This is the original file (raw bytes). To read or analyze the document's content, use vault_read_text — it returns the extracted, page-numbered text.";
 
 // Case.dev returns the passage of each chunk that matches the query, up to
-// 2,000 characters. Cutting it further can remove the match itself. The result
+// 1,000 characters. Cutting it further can remove the match itself. The result
 // cap leaves room for ten full passages plus their metadata.
-const SEARCH_SNIPPET_MAX_CHARS = 2_000;
-const SEARCH_RESULT_MAX_CHARS = 28_000;
+const SEARCH_SNIPPET_MAX_CHARS = 1_000;
+const SEARCH_RESULT_MAX_CHARS = 20_000;
 const SEARCH_RESULT_NOTE =
 	"Each result shows the passage that best matches the query, not the whole document. If text_truncated is true, or before concluding that something is not in a document, use vault_read_text on it.";
 
