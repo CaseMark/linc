@@ -384,10 +384,17 @@ export async function downloadCaseDevVaultObject(
 	return { objectId: params.objectId, path: outputPath, bytes: stats.size };
 }
 
+/**
+ * Text up to this length (about four pages) is returned with the result. A
+ * path alone costs the model two or three more steps to read the same text
+ * back, and every step resends the whole conversation.
+ */
+const INLINE_TEXT_MAX_CHARS = 8_000;
+
 export async function readCaseDevVaultObjectText(
 	ctx: ExtensionContext,
 	params: CaseDevVaultReadTextParams,
-): Promise<{ objectId: string; path: string; chars: number; pageMarkers: number; note: string }> {
+): Promise<{ objectId: string; path: string; chars: number; pageMarkers: number; note: string; text?: string }> {
 	const payload = await caseDevApiRequest<{ text?: unknown; metadata?: { filename?: unknown } }>(
 		ctx,
 		"GET",
@@ -413,8 +420,10 @@ export async function readCaseDevVaultObjectText(
 	// cut and does nothing for other large files in the workspace).
 	await writeFile(outputPath, text, "utf8");
 	const pageMarkers = (text.match(/^--- Page \d+ ---$/gm) ?? []).length;
-	const usage =
-		'Locate content with `grep -n "pattern" <path>` and read only narrow line ranges around matches. Never page through the full text — it is too large for the conversation.';
+	const inline = text.length <= INLINE_TEXT_MAX_CHARS;
+	const usage = inline
+		? "The full text is in `text` below; do not read the file again."
+		: 'Locate content with `grep -n "pattern" <path>` and read only narrow line ranges around matches. Never page through the full text — it is too large for the conversation.';
 	return {
 		objectId: params.objectId,
 		path: outputPath,
@@ -424,6 +433,7 @@ export async function readCaseDevVaultObjectText(
 			(pageMarkers > 0
 				? "Text contains --- Page N --- markers. Each marker starts page N, so a passage is on the page of the nearest marker above it; cite findings by that page number. "
 				: "This document has no page markers, so it has no page numbers to cite. ") + usage,
+		...(inline ? { text } : {}),
 	};
 }
 

@@ -393,7 +393,9 @@ describe("Case.dev vault REST API helper", () => {
 			path: join(cwd, "report.pdf.txt"),
 			chars: text.length,
 			pageMarkers: 2,
+			text,
 		});
+		expect(result.note).not.toContain("grep -n");
 		expect(result.note).toContain("the nearest marker above it");
 		await expect(readFile(join(cwd, "report.pdf.txt"), "utf-8")).resolves.toBe(text);
 		expect(fetchMock).toHaveBeenCalledWith("https://preview.api.case.dev/vault/vault-1/objects/obj-1/text", {
@@ -439,6 +441,7 @@ describe("Case.dev vault REST API helper", () => {
 			objectId: "obj-long",
 			chars: text.length,
 		});
+		expect(result.text).toBeUndefined();
 		expect(result.note).toContain("grep -n");
 		expect(result.note).toContain("Never page through the full text");
 		// The on-disk file is complete: disk is outside model context and free,

@@ -295,10 +295,13 @@ async function downloadVaultPath(ctx: ExtensionContext, vaultId: string, path: s
 const DOWNLOAD_CONTENT_NOTE =
 	"This is the original file (raw bytes). To read or analyze the document's content, use vault_read_text — it returns the extracted, page-numbered text.";
 
-const SEARCH_SNIPPET_MAX_CHARS = 500;
+// Case.dev returns the passage of each chunk that matches the query, up to
+// 1,000 characters. Cutting it further can remove the match itself. The result
+// cap leaves room for ten full passages plus their metadata.
+const SEARCH_SNIPPET_MAX_CHARS = 1_000;
 const SEARCH_RESULT_MAX_CHARS = 20_000;
 const SEARCH_RESULT_NOTE =
-	"Result snippets are truncated for context economy. For full passages, use vault_read_text to write the document text into the workspace, then grep -n around the match.";
+	"Each result shows the passage that best matches the query, not the whole document. If text_truncated is true, or before concluding that something is not in a document, use vault_read_text on it.";
 
 function trimSearchText(value: unknown): unknown {
 	if (typeof value === "string") {
@@ -598,8 +601,8 @@ export function createCaseDevVaultTools(): ToolDefinition[] {
 			name: "casedev_vault_read_text",
 			label: "case.dev vault read text",
 			description:
-				"Write the full extracted text of an ingested Case.dev vault object into the workspace as a .txt file, page-numbered when the source is paginated. Locate content with grep -n and read only narrow line ranges around matches; never page the full text into the conversation.",
-			promptSnippet: "Read a bounded excerpt of a Case.dev vault object's extracted text into the workspace.",
+				"Write the full extracted text of an ingested Case.dev vault object into the workspace as a .txt file, page-numbered when the source is paginated. Short documents also come back in full in the result, so there is no need to open the file. For longer ones, locate content with grep -n and read only narrow line ranges around matches; never page the full text into the conversation.",
+			promptSnippet: "Read a Case.dev vault object's extracted text (short ones inline, all into the workspace).",
 			parameters: vaultReadTextSchema,
 			async execute(_toolCallId, params: VaultReadTextInput, signal, _onUpdate, ctx) {
 				return executeVaultReadText(ctx, signal, params);
@@ -692,8 +695,8 @@ export function createCaseDevVaultTools(): ToolDefinition[] {
 			name: "vault_read_text",
 			label: "vault_read_text",
 			description:
-				"Write the full extracted text of an ingested matter document into the workspace as a .txt file, page-numbered when the source is paginated. The right tool for comprehensively analyzing document content at any size: locate content with grep -n and read only narrow line ranges around matches; never page the full text into the conversation.",
-			promptSnippet: "Read a bounded excerpt of a matter document's extracted text into the workspace",
+				"Write the full extracted text of an ingested matter document into the workspace as a .txt file, page-numbered when the source is paginated. The right tool for comprehensively analyzing document content at any size. Short documents also come back in full in the result, so there is no need to open the file. For longer ones, locate content with grep -n and read only narrow line ranges around matches; never page the full text into the conversation.",
+			promptSnippet: "Read a matter document's extracted text (short ones inline, all into the workspace)",
 			promptGuidelines: [
 				"Originals from vault_download are raw bytes and often scanned images; use vault_read_text for a bounded excerpt and targeted vault searches for additional context.",
 			],
