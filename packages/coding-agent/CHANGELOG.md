@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `vault_read_text` returns documents of up to 8,000 characters in the result as well as writing them to the workspace, so reading a short document takes one step instead of three or four.
+
 ## [0.80.3] - 2026-12-09
 
 ### Fixed
